@@ -8,6 +8,7 @@ from .contract import Fault, clash, fingerprint, identifier, integer, obj, rejec
 from .credentials import proof, registry, report
 from .evidence import integrity, views
 from .transfers import custody, dispatch, orders, oversight
+from . import succession
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,16 @@ COMMANDS = {
     "list-receipts": Command(views.list_receipts, write=False),
     "pending-stamps": Command(views.pending, write=False),
     "view-audit": Command(views.view_audit, write=False),
+    "register-succession": Command(succession.register),
+    "certify-succession": Command(succession.certify),
+    "consent-succession": Command(succession.consent),
+    "withdraw-succession-consent": Command(succession.withdraw_consent),
+    "switch-succession-trip": Command(succession.switch_trip),
+    "prepare-succession-crew": Command(succession.prepare_crew),
+    "reconcile-succession": Command(succession.reconcile),
+    "list-successions": Command(succession.list_successions, write=False),
+    "view-succession": Command(succession.view_succession, write=False),
+    "list-succession-appointments": Command(succession.list_appointments, write=False),
 }
 
 

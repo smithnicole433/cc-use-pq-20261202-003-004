@@ -57,13 +57,71 @@ def check_stage(cx, trip):
     return None
 
 
+def check_succession(cx):
+    """核对承继协议的双方证明、切换状态与承运身份是否始终一致。"""
+    problems = []
+    agreements = cx.execute("SELECT * FROM succession_agreements ORDER BY code").fetchall()
+    for ag in agreements:
+        certs = {
+            row["side"]: row
+            for row in cx.execute(
+                "SELECT * FROM succession_certifications WHERE agreement=?", (ag["code"],),
+            ).fetchall()
+        }
+        if ag["status"] == "agreed" and set(certs) != {"origin", "successor"}:
+            problems.append({"kind": "succession_certification", "agreement": ag["code"]})
+        for side in ("origin", "successor"):
+            cert = certs.get(side)
+            if cert is None:
+                continue
+            person = cx.execute("SELECT employer FROM workers WHERE code=?", (cert["worker"],)).fetchone()
+            if person is None or person["employer"] != ag[side]:
+                problems.append({
+                    "kind": "succession_cert_identity", "agreement": ag["code"], "side": side,
+                })
+        for scope in cx.execute(
+            "SELECT * FROM succession_scopes WHERE agreement=? ORDER BY trip", (ag["code"],),
+        ).fetchall():
+            trip = cx.execute("SELECT carrier,stage FROM trips WHERE code=?", (scope["trip"],)).fetchone()
+            if trip is None:
+                problems.append({"kind": "succession_scope_missing_trip",
+                                 "agreement": ag["code"], "trip": scope["trip"]})
+                continue
+            if scope["state"] == "switched":
+                if trip["carrier"] != scope["successor"]:
+                    problems.append({"kind": "succession_switch_carrier",
+                                     "agreement": ag["code"], "trip": scope["trip"]})
+                event = cx.execute(
+                    """SELECT 1 FROM events WHERE action='succession_switched'
+                       AND subject=? AND trip=? LIMIT 1""",
+                    (ag["code"], scope["trip"]),
+                ).fetchone()
+                if event is None:
+                    problems.append({"kind": "succession_switch_event",
+                                     "agreement": ag["code"], "trip": scope["trip"]})
+            elif trip["carrier"] != scope["origin"]:
+                # 除已切换条目外，承运身份必须仍按原方事实归属（含撤回退回）。
+                problems.append({"kind": "succession_scope_carrier",
+                                 "agreement": ag["code"], "trip": scope["trip"],
+                                 "state": scope["state"]})
+            for prep in cx.execute(
+                "SELECT code,org FROM succession_preps WHERE agreement=? AND trip=?",
+                (ag["code"], scope["trip"]),
+            ).fetchall():
+                if prep["org"] != ag["successor"]:
+                    problems.append({"kind": "succession_prep_org",
+                                     "agreement": ag["code"], "prep": prep["code"]})
+    return problems
+
+
 def inspect(cx):
     chain = ledger.inspect(cx)
     sqlite_result = cx.execute("PRAGMA integrity_check(1)").fetchone()[0]
     related = cx.execute("PRAGMA foreign_key_check").fetchone()
     counts = {
         table: cx.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-        for table in ("employers", "workers", "trips", "plans", "custody_receipts")
+        for table in ("employers", "workers", "trips", "plans", "custody_receipts",
+                       "succession_agreements", "succession_scopes", "succession_preps")
     }
     problems = []
     for trip in cx.execute("SELECT * FROM trips ORDER BY code"):
@@ -75,6 +133,8 @@ def inspect(cx):
                 break
         if len(problems) >= 40:
             break
+    if len(problems) < 40:
+        problems.extend(check_succession(cx))
     return {
         "ok": bool(chain["valid"] and sqlite_result == "ok" and related is None and not problems),
         "audit": chain, "sqlite_integrity": sqlite_result == "ok", "foreign_keys_valid": related is None,

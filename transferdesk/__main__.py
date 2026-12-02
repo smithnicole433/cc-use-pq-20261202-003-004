@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from . import demonstration
+from . import demonstration, succession_demo
 from .contract import Fault, compact, integer, parse, reject
 from .credentials import files
 from .database import Database
@@ -50,6 +50,7 @@ def arguments():
     modes.add_parser("inspect", help="对账业务记录与审计链")
     modes.add_parser("clear-challenges", help="清理保留期已过的临时挑战")
     modes.add_parser("demo", help="运行合成转运及资格暂停恢复演示")
+    modes.add_parser("succession-demo", help="运行有限承继协议全链路合成演示")
     return parser
 
 
@@ -84,6 +85,8 @@ def run(args):
         return {"path": str(files.create_master(args.master))}
     if args.mode == "demo":
         return demonstration.run()
+    if args.mode == "succession-demo":
+        return succession_demo.run()
     database = Database(args.db)
     if args.mode == "initialize":
         database.initialize()

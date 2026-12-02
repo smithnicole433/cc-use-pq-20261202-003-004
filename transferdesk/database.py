@@ -6,7 +6,84 @@ import sqlite3
 
 from .contract import Fault
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+# 第 004 题：有限承继协议及其逐单认可、切换与班组准备。
+SUCCESSION_DDL = """
+CREATE TABLE succession_agreements(
+    code TEXT PRIMARY KEY,
+    origin TEXT NOT NULL REFERENCES employers(code),
+    successor TEXT NOT NULL REFERENCES employers(code),
+    region TEXT NOT NULL,
+    effective_at INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('draft','agreed')),
+    registered_by TEXT NOT NULL REFERENCES workers(code),
+    registered_at INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL
+);
+CREATE INDEX succession_agreement_party_idx ON succession_agreements(origin,successor);
+CREATE TABLE succession_certifications(
+    agreement TEXT NOT NULL REFERENCES succession_agreements(code),
+    side TEXT NOT NULL CHECK(side IN ('origin','successor')),
+    worker TEXT NOT NULL REFERENCES workers(code),
+    badge TEXT NOT NULL REFERENCES badges(code),
+    certificate TEXT NOT NULL REFERENCES worker_certificates(code),
+    person_epoch INTEGER NOT NULL,
+    certified_at INTEGER NOT NULL,
+    PRIMARY KEY(agreement,side)
+);
+CREATE TABLE succession_scopes(
+    agreement TEXT NOT NULL REFERENCES succession_agreements(code),
+    trip TEXT NOT NULL REFERENCES trips(code),
+    origin TEXT NOT NULL REFERENCES employers(code),
+    successor TEXT NOT NULL REFERENCES employers(code),
+    region TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('listed','consented','switched','withdrawn',
+                                        'origin_continued','canceled')),
+    consent_worker TEXT REFERENCES workers(code),
+    consent_badge TEXT REFERENCES badges(code),
+    consent_certificate TEXT REFERENCES worker_certificates(code),
+    consent_epoch INTEGER,
+    consent_generation INTEGER NOT NULL DEFAULT 0,
+    consented_at INTEGER,
+    consent_version INTEGER,
+    withdrawn_at INTEGER,
+    withdraw_worker TEXT REFERENCES workers(code),
+    withdraw_reason TEXT,
+    switched_at INTEGER,
+    switch_version INTEGER,
+    origin_plan_closed TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(agreement,trip)
+);
+-- 同一预约在同一时刻只能处于一份未终结的承继协议范围内。
+CREATE UNIQUE INDEX succession_scope_active_trip
+    ON succession_scopes(trip) WHERE state IN ('listed','consented','switched');
+CREATE INDEX succession_scope_state_idx ON succession_scopes(state,trip);
+CREATE TABLE succession_preps(
+    code TEXT PRIMARY KEY,
+    agreement TEXT NOT NULL REFERENCES succession_agreements(code),
+    trip TEXT NOT NULL REFERENCES trips(code),
+    dispatcher TEXT NOT NULL REFERENCES workers(code),
+    org TEXT NOT NULL REFERENCES employers(code),
+    driver TEXT NOT NULL REFERENCES workers(code),
+    driver_certificate TEXT NOT NULL REFERENCES worker_certificates(code),
+    driver_epoch INTEGER NOT NULL,
+    escort TEXT NOT NULL REFERENCES workers(code),
+    escort_certificate TEXT NOT NULL REFERENCES worker_certificates(code),
+    escort_epoch INTEGER NOT NULL,
+    vehicle TEXT NOT NULL REFERENCES vehicles(code),
+    vehicle_certificate TEXT NOT NULL REFERENCES vehicle_certificates(code),
+    vehicle_epoch INTEGER NOT NULL,
+    window_start INTEGER NOT NULL,
+    window_end INTEGER NOT NULL,
+    issued_at INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('prepared','stopped')),
+    closed_at INTEGER
+);
+CREATE INDEX succession_prep_trip_idx ON succession_preps(trip,status);
+"""
+
 SCHEMA = """
 CREATE TABLE employers(
     code TEXT PRIMARY KEY,
@@ -199,7 +276,19 @@ CREATE TABLE actions(
     decided_at INTEGER NOT NULL,
     PRIMARY KEY(worker,identifier)
 );
-"""
+""" + SUCCESSION_DDL
+
+
+def execute_script(cx, script):
+    """按 SQLite 完整语句切分执行整段 DDL，兼容触发器体内的分号。"""
+    statement = ""
+    for line in script.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            cx.execute(statement)
+            statement = ""
+    if statement.strip():
+        raise RuntimeError("数据库结构有未结束的语句")
 
 
 class Database:
@@ -225,17 +314,14 @@ class Database:
             cx.execute("PRAGMA journal_mode = WAL")
             cx.execute("BEGIN IMMEDIATE")
             version = cx.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, SCHEMA_VERSION):
+            if version not in (0, 1, SCHEMA_VERSION):
                 raise RuntimeError("无法打开未知数据库版本")
             if version == 0:
-                statement = ""
-                for line in SCHEMA.splitlines(keepends=True):
-                    statement += line
-                    if sqlite3.complete_statement(statement):
-                        cx.execute(statement)
-                        statement = ""
-                if statement.strip():
-                    raise RuntimeError("数据库结构有未结束的语句")
+                execute_script(cx, SCHEMA)
+                cx.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            elif version == 1:
+                # 旧库只追加承继协议相关表，既有业务数据与审计链保持不动。
+                execute_script(cx, SUCCESSION_DDL)
                 cx.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             cx.commit()
         finally:
